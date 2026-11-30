@@ -16,6 +16,17 @@ A Home Assistant custom integration for Deye/Sunsynk hybrid inverters that build
   - **Balanced** — cost-aware; charges from grid when deficit and cheap window justify it
   - **Eco** — never charges from grid; increases target SoC when weather risk is high
   - **Backup** — keeps battery as full as possible; 100 % SoC during cheap night window (dual tariff)
+- **Night Charge Policy** (`select.smart_energy_manager_night_charge_policy`) — how Balanced
+  sizes the cheap-window grid charge on a dual tariff:
+  - **By forecast** (default) — charge to `max(min SoC, outage reserve)` + the energy the battery
+    must supply tomorrow: the day-rate deficit (load between night end and night start minus
+    risk-adjusted PV) or the morning bridge until PV covers the load (sunrise + 2 h),
+    whichever is larger, +10 %. The day floor is min SoC so the stored energy is actually used.
+  - **Skip if PV covers the day** — no grid charge when risk-adjusted PV ≥ 120 % of tomorrow's
+    load (only the outage reserve is kept); otherwise the same as *By forecast*.
+  - **Fixed night reserve** — the original behaviour: 100 % when tomorrow's deficit is large,
+    otherwise hold **Night Reserve SOC** (default 80 %) from grid; day floor = target SoC.
+  - Without PV / consumption forecast data the forecast policies fall back to the fixed reserve.
 - Modes **Winter** and **Autonomous** fall back to Balanced with an informational note
 - Pure-function engine (no I/O) — easy to unit-test and extend
 
@@ -54,6 +65,8 @@ Battery SoC, battery power, PV power, PV generation today, grid import/export, h
 | `number.smart_energy_manager_min_soc_override` | number | Override minimum SoC (%) |
 | `number.smart_energy_manager_target_soc_override` | number | Override target SoC (%) |
 | `number.smart_energy_manager_outage_reserve_soc` | number | Battery reserve for unscheduled outages (%, 0 = off) |
+| `number.smart_energy_manager_night_reserve_soc` | number | Night grid-charge reserve for the *Fixed night reserve* policy (%) |
+| `select.smart_energy_manager_night_charge_policy` | select | Night charge policy (see Decision engine) |
 
 #### Inverter adapters
 - **None** (default) — plan is published as HA entities only; writes are logged
@@ -487,6 +500,7 @@ adapters/
 sensor.py               ← plan + telemetry read-only entities
 binary_sensor.py        ← plan slot charge flags
 switch.py               ← mode + auto-apply controls
+select.py               ← night charge policy
 number.py               ← SoC overrides
 config_flow.py          ← setup + options UI
 ```

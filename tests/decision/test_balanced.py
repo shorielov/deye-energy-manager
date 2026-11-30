@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from datetime import datetime, time
 
-from custom_components.smart_energy_manager.const import EnergyMode, RecommendationCode, TariffType
+from custom_components.smart_energy_manager.const import (
+    EnergyMode,
+    NightChargePolicy,
+    RecommendationCode,
+    TariffType,
+)
 from custom_components.smart_energy_manager.decision.context import DecisionContext, SunTimes
 from custom_components.smart_energy_manager.decision.strategies.balanced import BalancedStrategy
 from custom_components.smart_energy_manager.models import (
@@ -35,6 +40,9 @@ def _ctx(
     peak_today_w: float | None = None,
     peak_tomorrow_w: float | None = None,
     peak_reference_w: float | None = None,
+    policy: NightChargePolicy = NightChargePolicy.FIXED_RESERVE,
+    night_reserve_soc: int | None = None,
+    outage_reserve_soc: int = 0,
 ) -> DecisionContext:
     tariff = TariffConfig(
         tariff_type=tariff_type,
@@ -62,6 +70,9 @@ def _ctx(
         min_soc=min_soc,
         target_soc=target_soc,
         sun=sun,
+        night_charge_policy=policy,
+        night_reserve_soc=night_reserve_soc,
+        outage_reserve_soc=outage_reserve_soc,
     )
 
 
@@ -211,3 +222,73 @@ class TestBalancedWeatherRisk:
             )
         )
         assert all(s.target_soc < 100 for s in plan.slots)
+
+def _dual(**kw) -> DecisionContext:
+    # Clear-sky peaks → weather risk 0, so risk-adjusted PV equals the forecast.
+    kw.setdefault("peak_today_w", 4000.0)
+    kw.setdefault("peak_tomorrow_w", 4000.0)
+    kw.setdefault("peak_reference_w", 4000.0)
+    return _ctx(tariff_type=TariffType.DUAL, **kw)
+
+
+class TestNightChargePolicyForecast:
+    def test_sunny_day_charges_only_the_morning_bridge(self):
+        # 0.5 kW load × (07:30 + 2 h − 07:00) × 1.1 = 1.375 kWh → 20 % + 13.75 % → 34 %
+        plan = strategy.evaluate(_dual(tomorrow_kwh=20.0, consumption_tomorrow=12.0, policy=NightChargePolicy.FORECAST))
+        night = _slot_at(plan, time(1, 0))
+        assert night.charge_from_grid and night.target_soc == 34
+
+    def test_day_floor_is_min_soc_so_battery_is_used(self):
+        plan = strategy.evaluate(_dual(tomorrow_kwh=20.0, consumption_tomorrow=12.0, policy=NightChargePolicy.FORECAST))
+        for t in (time(7, 0), time(10, 0), time(13, 0)):
+            slot = _slot_at(plan, t)
+            assert not slot.charge_from_grid and slot.target_soc == 20, t
+
+    def test_cloudy_day_charges_more(self):
+        sunny = strategy.evaluate(_dual(tomorrow_kwh=20.0, consumption_tomorrow=12.0, policy=NightChargePolicy.FORECAST))
+        cloudy = strategy.evaluate(_dual(tomorrow_kwh=2.0, consumption_tomorrow=12.0, policy=NightChargePolicy.FORECAST))
+        # (12 × 16/24 − 2) × 1.1 = 6.6 kWh → 20 % + 66 % = 86 %
+        assert _slot_at(cloudy, time(1, 0)).target_soc == 86
+        assert _slot_at(cloudy, time(1, 0)).target_soc > _slot_at(sunny, time(1, 0)).target_soc
+
+    def test_target_capped_at_100(self):
+        plan = strategy.evaluate(_dual(tomorrow_kwh=0.0, consumption_tomorrow=30.0, policy=NightChargePolicy.FORECAST))
+        assert _slot_at(plan, time(1, 0)).target_soc == 100
+
+    def test_outage_reserve_is_the_base(self):
+        plan = strategy.evaluate(
+            _dual(tomorrow_kwh=20.0, consumption_tomorrow=12.0, policy=NightChargePolicy.FORECAST, outage_reserve_soc=40)
+        )
+        assert _slot_at(plan, time(1, 0)).target_soc == 54
+
+    def test_missing_forecast_falls_back_to_reserve(self):
+        plan = strategy.evaluate(_dual(tomorrow_kwh=None, consumption_tomorrow=None, policy=NightChargePolicy.FORECAST))
+        night = _slot_at(plan, time(1, 0))
+        assert night.charge_from_grid and night.target_soc == 80
+
+
+class TestNightChargePolicySkip:
+    def test_no_grid_charge_when_pv_covers(self):
+        plan = strategy.evaluate(
+            _dual(tomorrow_kwh=20.0, consumption_tomorrow=12.0, policy=NightChargePolicy.SKIP_IF_PV_COVERS)
+        )
+        assert not any(s.charge_from_grid for s in plan.slots)
+        assert _slot_at(plan, time(1, 0)).reason == RecommendationCode.NO_GRID_CHARGE
+
+    def test_charges_by_forecast_when_pv_short(self):
+        plan = strategy.evaluate(
+            _dual(tomorrow_kwh=13.0, consumption_tomorrow=12.0, policy=NightChargePolicy.SKIP_IF_PV_COVERS)
+        )
+        # 13 kWh < 12 × 1.2 → not enough margin, size the charge like "forecast"
+        night = _slot_at(plan, time(1, 0))
+        assert night.charge_from_grid and night.target_soc == 34
+
+
+class TestNightChargePolicyFixedReserve:
+    def test_custom_night_reserve(self):
+        plan = strategy.evaluate(
+            _dual(tomorrow_kwh=20.0, consumption_tomorrow=12.0, night_reserve_soc=60)
+        )
+        night = _slot_at(plan, time(1, 0))
+        assert night.charge_from_grid and night.target_soc == 60
+        assert _slot_at(plan, time(10, 0)).target_soc == 80

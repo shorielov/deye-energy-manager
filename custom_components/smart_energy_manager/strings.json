@@ -85,7 +85,18 @@
     "number": {
       "target_soc": {"name": "Target SOC Override"},
       "min_soc": {"name": "Minimum SOC Override"},
-      "outage_reserve_soc": {"name": "Outage Reserve SOC"}
+      "outage_reserve_soc": {"name": "Outage Reserve SOC"},
+      "night_reserve_soc": {"name": "Night Reserve SOC"}
+    },
+    "select": {
+      "night_charge_policy": {
+        "name": "Night Charge Policy",
+        "state": {
+          "forecast": "By forecast",
+          "skip_if_pv_covers": "Skip if PV covers the day",
+          "fixed_reserve": "Fixed night reserve"
+        }
+      }
     },
     "button": {
       "start_balance": {"name": "Start Battery Balancing"},

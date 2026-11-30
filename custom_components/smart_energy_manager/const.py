@@ -107,6 +107,14 @@ DEFAULT_OUTAGE_LOAD_KW = 0.5
 # A grid voltage sensor below this value means the grid is down.
 GRID_VOLTAGE_MIN_V = 100.0
 
+CONF_NIGHT_CHARGE_POLICY = "night_charge_policy"
+CONF_NIGHT_RESERVE_SOC = "night_reserve_soc"
+# PV is assumed to cover the household load this many hours after sunrise.
+PV_RAMP_HOURS = 2.0
+NIGHT_CHARGE_MARGIN = 1.1
+# skip_if_pv_covers: risk-adjusted PV must exceed consumption by this factor.
+PV_COVER_FACTOR = 1.2
+
 
 class EnergyMode(StrEnum):
     """Supported strategy modes."""
@@ -124,6 +132,14 @@ class TariffType(StrEnum):
 
     FLAT = "flat"
     DUAL = "dual"
+
+
+class NightChargePolicy(StrEnum):
+    """How the balanced strategy sizes the cheap-window grid charge."""
+
+    FORECAST = "forecast"
+    SKIP_IF_PV_COVERS = "skip_if_pv_covers"
+    FIXED_RESERVE = "fixed_reserve"
 
 
 class ConsumptionSource(StrEnum):

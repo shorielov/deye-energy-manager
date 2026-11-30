@@ -46,8 +46,10 @@ from .const import (
     CONF_INVERTER_ADAPTER,
     CONF_MIN_SOC_OVERRIDE,
     CONF_MODE,
+    CONF_NIGHT_CHARGE_POLICY,
     CONF_NIGHT_END,
     CONF_NIGHT_RATE,
+    CONF_NIGHT_RESERVE_SOC,
     CONF_NIGHT_START,
     CONF_PV_GENERATION_TODAY_ENTITY,
     CONF_PV_POWER_ENTITY,
@@ -79,6 +81,7 @@ from .const import (
     FORCE_CHARGE_TARGET_SOC,
     GRID_VOLTAGE_MIN_V,
     InverterAdapterType,
+    NightChargePolicy,
     OUTAGE_HORIZON_H,
     TariffType,
 )
@@ -337,6 +340,10 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
         outages = await self._async_fetch_outages(now_local)
         grid_available = self._grid_available()
         outage_reserve = self._safe_int(self._get_value(CONF_OUTAGE_RESERVE_SOC)) or DEFAULT_OUTAGE_RESERVE_SOC
+        try:
+            night_policy = NightChargePolicy(self._get_value(CONF_NIGHT_CHARGE_POLICY) or NightChargePolicy.FORECAST)
+        except ValueError:
+            night_policy = NightChargePolicy.FORECAST
         ctx = DecisionContext(
             telemetry=telemetry,
             forecast=forecast,
@@ -355,6 +362,8 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
             outages=outages,
             outage_reserve_soc=outage_reserve,
             grid_available=grid_available,
+            night_charge_policy=night_policy,
+            night_reserve_soc=self._safe_int(self._get_value(CONF_NIGHT_RESERVE_SOC)),
         )
         try:
             plan = decide(ctx)

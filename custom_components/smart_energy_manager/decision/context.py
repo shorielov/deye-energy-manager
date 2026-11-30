@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import time
 
-from ..const import EnergyMode
+from ..const import EnergyMode, NightChargePolicy
 from ..models import (
     BalanceConfig,
     BatteryConfig,
@@ -48,3 +48,5 @@ class DecisionContext:
     outages: list[OutageWindow] = field(default_factory=list)
     outage_reserve_soc: int = 0
     grid_available: bool | None = None
+    night_charge_policy: NightChargePolicy = NightChargePolicy.FORECAST
+    night_reserve_soc: int | None = None  # fixed_reserve policy; None → target_soc
