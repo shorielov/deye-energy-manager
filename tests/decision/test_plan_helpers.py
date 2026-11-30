@@ -69,6 +69,29 @@ class TestCollapseToSix:
             assert s.target_soc == 70
             assert s.charge_from_grid is True
 
+    def test_padding_copies_slot_in_effect_not_last(self):
+        """Regression: a pad at 04:00 must mirror the 00:00 slot, not the evening one."""
+        slots = [
+            _slot(0, soc=100, charge=True),
+            PlanSlot(time(7, 0), 80, False, reason=RecommendationCode.PV_PRIORITY),
+            PlanSlot(time(8, 30), 80, False, reason=RecommendationCode.PV_PRIORITY),
+            _slot(12, soc=80, charge=False),
+            _slot(15, soc=20, charge=False),
+        ]
+        result = collapse_to_six(slots)
+        by_hour = {s.start_time.hour: s for s in result}
+        assert len(result) == 6
+        assert by_hour[4].target_soc == 100 and by_hour[4].charge_from_grid is True
+
+    def test_padding_wraps_overnight(self):
+        slots = [_slot(7, soc=80), _slot(19, soc=20)]
+        result = collapse_to_six(slots)
+        by_hour = {s.start_time.hour: s for s in result}
+        # 00:00 and 04:00 are after 19:00 overnight → copy the 19:00 slot
+        assert by_hour[0].target_soc == 20
+        assert by_hour[4].target_soc == 20
+        assert by_hour[12].target_soc == 80
+
 
 class TestSnapToTouBoundaries:
     def test_flat_no_extra_times(self):

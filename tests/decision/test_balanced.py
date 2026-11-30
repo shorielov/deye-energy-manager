@@ -85,15 +85,42 @@ class TestBalancedFlat:
         assert any("flat" in n.lower() or "pv" in n.lower() or "no grid" in n.lower() for n in plan.notes)
 
 
-class TestBalancedDualSmallDeficit:
-    """Deficit ≤ 2 kWh → no grid charge even on dual tariff."""
+def _slot_at(plan, t: time):
+    """Return the slot in effect at time *t* (wrapping overnight)."""
+    active = plan.slots[-1]
+    for s in plan.slots:
+        if s.start_time <= t:
+            active = s
+    return active
 
-    def test_no_charge_when_small_deficit(self):
-        # tomorrow=4 kWh forecast, consumption=3 kWh → deficit=−1 (surplus) → no charge needed
-        plan = strategy.evaluate(
+
+class TestBalancedDualSmallDeficit:
+    """Deficit ≤ 2 kWh → hold reserve at target_soc during the cheap window, no 100% top-up."""
+
+    def _plan(self):
+        # tomorrow=4 kWh forecast, consumption=3 kWh → deficit=−1 (surplus)
+        return strategy.evaluate(
             _ctx(tariff_type=TariffType.DUAL, tomorrow_kwh=4.0, consumption_tomorrow=3.0)
         )
-        assert all(not s.charge_from_grid for s in plan.slots)
+
+    def test_no_full_charge_when_small_deficit(self):
+        assert all(s.target_soc < 100 for s in self._plan().slots)
+
+    def test_reserve_held_from_grid_all_night(self):
+        plan = self._plan()
+        for t in (time(23, 0), time(23, 30), time(0, 0), time(2, 0), time(4, 0), time(6, 59)):
+            slot = _slot_at(plan, t)
+            assert slot.charge_from_grid, f"{t}: {slot}"
+            assert slot.target_soc == 80, f"{t}: {slot}"
+
+    def test_no_grid_charge_outside_cheap_window(self):
+        plan = self._plan()
+        for t in (time(7, 0), time(10, 0), time(12, 0), time(16, 30), time(22, 59)):
+            assert not _slot_at(plan, t).charge_from_grid, t
+
+    def test_evening_discharges_to_min_soc(self):
+        plan = self._plan()
+        assert _slot_at(plan, time(18, 0)).target_soc == 20
 
 
 class TestBalancedDualLargeDeficit:
@@ -112,6 +139,20 @@ class TestBalancedDualLargeDeficit:
     def test_grid_charge_slots_present(self):
         plan = strategy.evaluate(self._dual_large())
         assert any(s.charge_from_grid for s in plan.slots)
+
+    def test_full_charge_through_whole_cheap_window(self):
+        plan = strategy.evaluate(self._dual_large())
+        for t in (time(23, 0), time(0, 0), time(4, 0), time(6, 59)):
+            slot = _slot_at(plan, t)
+            assert slot.charge_from_grid, f"{t}: {slot}"
+            assert slot.target_soc == 100, f"{t}: {slot}"
+
+    def test_charges_even_when_battery_nearly_full(self):
+        """Headroom must not gate the plan, otherwise it flip-flops as SoC approaches target."""
+        plan = strategy.evaluate(
+            _ctx(tariff_type=TariffType.DUAL, tomorrow_kwh=3.0, consumption_tomorrow=10.0, battery_soc=95.0)
+        )
+        assert _slot_at(plan, time(1, 0)).charge_from_grid
 
     def test_exactly_six_slots(self):
         plan = strategy.evaluate(self._dual_large())
@@ -155,9 +196,9 @@ class TestBalancedWeatherRisk:
         )
         assert any(s.charge_from_grid for s in plan.slots)
 
-    def test_no_grid_charge_when_sunny_and_small_deficit(self):
+    def test_no_full_charge_when_sunny_and_small_deficit(self):
         """tomorrow=14 kWh PV, consumption=15 → raw_deficit=1, clear sky → adj_pv≈14 kWh,
-        adj_deficit≈1 < 2.0 threshold → no grid charge.
+        adj_deficit≈1 < 2.0 threshold → only reserve hold, no 100% top-up.
         """
         plan = strategy.evaluate(
             _ctx(
@@ -169,4 +210,4 @@ class TestBalancedWeatherRisk:
                 peak_reference_w=4000.0,
             )
         )
-        assert all(not s.charge_from_grid for s in plan.slots)
+        assert all(s.target_soc < 100 for s in plan.slots)

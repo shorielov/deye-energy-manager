@@ -7,6 +7,7 @@ from .strategies.balanced import BalancedStrategy
 from .strategies.backup import BackupStrategy
 from .strategies.balancing import BalancingStrategy
 from .strategies.eco import EcoStrategy
+from .strategies.force_charge import ForceChargeStrategy
 from ..const import EnergyMode
 from ..models import Plan
 
@@ -22,8 +23,11 @@ def decide(ctx: DecisionContext) -> Plan:
     """Route *ctx* to the appropriate strategy and return a 6-slot Plan.
 
     Unknown modes (``winter``, ``autonomous``) fall back to ``balanced``
-    with a note appended.
+    with a note appended.  A manual force-charge request overrides any mode.
     """
+    if ctx.force_charge:
+        return ForceChargeStrategy().evaluate(ctx)
+
     strategy_cls = _STRATEGIES.get(ctx.mode, BalancedStrategy)
     plan = strategy_cls().evaluate(ctx)
 

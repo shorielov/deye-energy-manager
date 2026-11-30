@@ -89,6 +89,9 @@ DEFAULT_BALANCE_MAX_RUNTIME_H = 6
 DEFAULT_BALANCE_COOLDOWN_DAYS = 14
 DEFAULT_BALANCE_VOLTAGE_V = 51.2
 
+FORCE_CHARGE_TARGET_SOC = 100
+FORCE_CHARGE_MAX_RUNTIME_H = 6
+
 
 class EnergyMode(StrEnum):
     """Supported strategy modes."""
@@ -143,3 +146,4 @@ class RecommendationCode(StrEnum):
     BALANCING_SCHEDULED_NIGHT = "balancing_scheduled_night"
     BALANCING_IDLE = "balancing_idle"
     BALANCING_COOLDOWN = "balancing_cooldown"
+    FORCE_CHARGE = "force_charge"

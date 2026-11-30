@@ -39,6 +39,11 @@ BINARY_SENSORS: tuple[SmartEnergyBinarySensorDescription, ...] = (
         name="Energy Deficit",
         value_fn=lambda state: state.recommendation.energy_deficit,
     ),
+    SmartEnergyBinarySensorDescription(
+        key="force_charge_active",
+        name="Manual Charge Active",
+        value_fn=lambda state: state.force_charge_active,
+    ),
 )
 
 

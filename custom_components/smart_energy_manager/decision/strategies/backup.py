@@ -56,8 +56,9 @@ class BackupStrategy(Strategy):
                 PlanSlot(night_end, target, False, None, RecommendationCode.BACKUP_MODE),
             ]
 
-            if not midnight_is_cheap:
+            if night_start != time(0, 0):
                 slots.append(PlanSlot(night_start, 100, True, None, RecommendationCode.BACKUP_MODE))
+            slots.sort(key=lambda s: s.start_time.hour * 60 + s.start_time.minute)
         else:
             # Flat tariff: charge 24/7
             slots = [PlanSlot(time(0, 0), target, True, None, RecommendationCode.BACKUP_MODE)]

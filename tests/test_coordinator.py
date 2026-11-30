@@ -9,8 +9,20 @@ import pytest
 from homeassistant.core import HomeAssistant
 
 from custom_components.smart_energy_manager.const import DOMAIN, ConsumptionSource
-from custom_components.smart_energy_manager.coordinator import SmartEnergyCoordinator, _float_state
+from custom_components.smart_energy_manager.coordinator import (
+    SmartEnergyCoordinator,
+    _extrapolate_daily_kwh,
+    _float_state,
+)
 from custom_components.smart_energy_manager.models import TelemetrySnapshot
+
+
+def test_extrapolation_skipped_shortly_after_midnight() -> None:
+    """A small counter value just after midnight must not become a huge daily forecast."""
+
+    assert _extrapolate_daily_kwh(2.6, 0.5) is None
+    assert _extrapolate_daily_kwh(2.6, 2.99) is None
+    assert _extrapolate_daily_kwh(5.0, 12.0) == pytest.approx(10.0)
 
 
 async def test_coordinator_builds_recommendation(
@@ -110,6 +122,41 @@ async def test_consumption_forecast_partial_history(
 
     assert today == pytest.approx(12.0, rel=0.01)
     assert confidence == pytest.approx(0.5, rel=0.01)
+
+
+async def test_consumption_forecast_ignores_grid_charging_spike(
+    hass: HomeAssistant, setup_integration
+) -> None:
+    """Grid-charging samples and short spikes must not inflate the daily forecast."""
+
+    coordinator: SmartEnergyCoordinator = hass.data[DOMAIN][setup_integration.entry_id]
+    coordinator._telemetry_history.clear()
+
+    base = datetime(2026, 5, 19, 0, 0, 0, tzinfo=UTC)
+    for h in range(3):
+        for m in (0, 20, 40):
+            coordinator._telemetry_history.append(
+                TelemetrySnapshot(
+                    home_consumption_kw=0.5, updated_at=base.replace(hour=h, minute=m)
+                )
+            )
+    # Short spike within a normal hour
+    coordinator._telemetry_history.append(
+        TelemetrySnapshot(home_consumption_kw=6.0, updated_at=base.replace(hour=1, minute=50))
+    )
+    # A whole hour spent grid-charging
+    for m in (0, 20, 40):
+        coordinator._telemetry_history.append(
+            TelemetrySnapshot(
+                home_consumption_kw=6.0,
+                grid_charging=True,
+                updated_at=base.replace(hour=3, minute=m),
+            )
+        )
+
+    today, _, _ = coordinator._estimate_consumption_forecast()
+
+    assert today == pytest.approx(12.0, rel=0.01)
 
 
 async def test_recommendation_uses_consumption_forecast(

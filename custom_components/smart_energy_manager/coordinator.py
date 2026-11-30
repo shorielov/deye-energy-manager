@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
+import statistics
 from collections import deque
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -70,6 +71,8 @@ from .const import (
     DEFAULT_TARGET_SOC,
     DOMAIN,
     EnergyMode,
+    FORCE_CHARGE_MAX_RUNTIME_H,
+    FORCE_CHARGE_TARGET_SOC,
     InverterAdapterType,
     TariffType,
 )
@@ -138,6 +141,21 @@ def _float_state(
     return value * factor
 
 
+MIN_EXTRAPOLATION_HOURS = 3.0
+
+
+def _extrapolate_daily_kwh(today_kwh: float, hours_elapsed: float) -> float | None:
+    """Project a full-day total from today's counter, or None when too early.
+
+    Right after midnight the divisor is tiny (and Deye counters may reset late),
+    which would blow a few kWh up into a >100 kWh forecast.
+    """
+
+    if hours_elapsed < MIN_EXTRAPOLATION_HOURS:
+        return None
+    return round(today_kwh * 24.0 / hours_elapsed, 3)
+
+
 class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
     """Fetch and normalize telemetry for Smart Energy Manager."""
 
@@ -166,6 +184,8 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
         self._last_applied_plan_hash: int | None = None
         self._balance_requested: bool = False
         self._balance_last_run: datetime | None = None
+        self._force_charge_until: datetime | None = None
+        self._force_charge_restore_pending: bool = False
 
     async def _async_update_data(self) -> EnergyState:
         """Fetch states from Home Assistant and build a normalized payload."""
@@ -187,6 +207,13 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
 
         if telemetry.battery_soc is None:
             raise UpdateFailed("Battery SOC entity returned no usable state")
+
+        force_charge_active = self._update_force_charge_state(telemetry.battery_soc)
+        # Grid-charging samples are flagged so they don't inflate the consumption forecast
+        telemetry = replace(
+            telemetry,
+            grid_charging=force_charge_active or self._applied_plan_charging_now(),
+        )
 
         self._telemetry_history.append(telemetry)
 
@@ -224,9 +251,9 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
         # 3) Live-counter extrapolation: when tomorrow is unknown, project today's pace
         if consumption_tomorrow is None and live_baseline_today is not None:
             _now = dt_util.now()
-            hours_elapsed = _now.hour + _now.minute / 60.0
-            if hours_elapsed > 0:
-                consumption_tomorrow = round(live_baseline_today * 24.0 / hours_elapsed, 3)
+            projected = _extrapolate_daily_kwh(live_baseline_today, _now.hour + _now.minute / 60.0)
+            if projected is not None:
+                consumption_tomorrow = projected
                 consumption_confidence = 0.3
                 consumption_source = ConsumptionSource.FALLBACK
 
@@ -303,6 +330,7 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
             balance_requested=self._balance_requested,
             balance_imbalance=balance_imbalance,
             balance_last_run=self._balance_last_run,
+            force_charge=force_charge_active,
         )
         try:
             plan = decide(ctx)
@@ -322,6 +350,8 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
             balance_requested=self._balance_requested,
             balance_imbalance=balance_imbalance,
             balance_last_run=self._balance_last_run,
+            force_charge_active=force_charge_active,
+            force_charge_until=self._force_charge_until,
         )
 
         # Clear balance_requested once imbalance drops below stop threshold
@@ -338,11 +368,15 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
                 balance_imbalance, balance.stop_threshold,
             )
 
-        if (
+        # A manual charge (and restoring the normal plan after it) is written
+        # whenever an adapter is configured, even with auto-apply disabled.
+        if self._adapter_configured() and (
             self._get_value(CONF_AUTO_APPLY_RECOMMENDATIONS)
-            and self._get_value(CONF_INVERTER_ADAPTER) not in (None, InverterAdapterType.NONE, "none")
+            or force_charge_active
+            or self._force_charge_restore_pending
         ):
-            await self._apply_plan(plan)
+            if await self._apply_plan(plan):
+                self._force_charge_restore_pending = False
 
         return state
 
@@ -410,6 +444,63 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
         _LOGGER.info("Battery balancing cancelled")
         await self.async_request_refresh()
 
+    async def start_force_charge(self) -> None:
+        """Start charging the battery from grid immediately."""
+        self._force_charge_until = datetime.now(UTC) + timedelta(hours=FORCE_CHARGE_MAX_RUNTIME_H)
+        _LOGGER.info(
+            "Manual battery charge requested (to %d%%, max %d h)",
+            FORCE_CHARGE_TARGET_SOC, FORCE_CHARGE_MAX_RUNTIME_H,
+        )
+        if not self._adapter_configured():
+            _LOGGER.warning(
+                "No inverter adapter configured; manual charge plan will not be written"
+            )
+        await self.async_refresh()
+
+    async def stop_force_charge(self) -> None:
+        """Stop a manual charge and restore the regular plan."""
+        if self._force_charge_until is not None:
+            self._force_charge_until = None
+            self._force_charge_restore_pending = True
+            _LOGGER.info("Manual battery charge stopped")
+        await self.async_refresh()
+
+    def _update_force_charge_state(self, soc: float | None) -> bool:
+        """Return whether a manual charge is active, ending it on target SoC or timeout."""
+        if self._force_charge_until is None:
+            return False
+        if soc is not None and soc >= FORCE_CHARGE_TARGET_SOC:
+            _LOGGER.info("Manual battery charge complete: SoC %.0f%%", soc)
+        elif datetime.now(UTC) >= self._force_charge_until:
+            _LOGGER.info(
+                "Manual battery charge stopped after %d h timeout", FORCE_CHARGE_MAX_RUNTIME_H
+            )
+        else:
+            return True
+        self._force_charge_until = None
+        self._force_charge_restore_pending = True
+        return False
+
+    def _adapter_configured(self) -> bool:
+        adapter = self._get_value(CONF_INVERTER_ADAPTER)
+        return adapter not in (None, InverterAdapterType.NONE, "none")
+
+    def _applied_plan_charging_now(self) -> bool:
+        """Return True when the plan written to the inverter grid-charges right now."""
+        if not (self._get_value(CONF_AUTO_APPLY_RECOMMENDATIONS) and self._adapter_configured()):
+            return False
+        plan = self.data.plan if self.data is not None else None
+        if not plan or not plan.slots:
+            return False
+        now = dt_util.now()
+        now_min = now.hour * 60 + now.minute
+        slots = sorted(plan.slots, key=lambda s: s.start_time.hour * 60 + s.start_time.minute)
+        active = slots[-1]
+        for slot in slots:
+            if slot.start_time.hour * 60 + slot.start_time.minute <= now_min:
+                active = slot
+        return active.charge_from_grid
+
     def _get_sun_times(self) -> SunTimes | None:
         """Fetch today's sunrise/sunset from the HA sun integration."""
         try:
@@ -447,15 +538,18 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
             energy_deficit=plan.expected_balance_kwh is not None and plan.expected_balance_kwh < 0,
         )
 
-    async def _apply_plan(self, plan: Plan) -> None:
-        """Write plan to inverter via the configured adapter (throttled to changes)."""
+    async def _apply_plan(self, plan: Plan) -> bool:
+        """Write plan to inverter via the configured adapter (throttled to changes).
+
+        Returns True when the plan is on the inverter (written now or unchanged).
+        """
         from .adapters import get_adapter  # noqa: PLC0415
 
         plan_hash = hash(
             tuple((s.start_time, s.target_soc, s.charge_from_grid) for s in plan.slots)
         )
         if plan_hash == self._last_applied_plan_hash:
-            return
+            return True
 
         adapter_type = self._get_value(CONF_INVERTER_ADAPTER) or InverterAdapterType.NONE
         prefix = self._get_value(CONF_SUNSYNK_ENTITY_PREFIX) or ""
@@ -466,21 +560,27 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
             await adapter.async_apply_plan(self.hass, plan)
             self._last_applied_plan_hash = plan_hash
             _LOGGER.debug("Plan applied via %s adapter", adapter.name)
+            return True
         except Exception:  # noqa: BLE001
             _LOGGER.exception("Failed to apply plan via %s adapter", adapter.name)
+            return False
 
     def _estimate_consumption_forecast(self) -> tuple[float | None, float | None, float | None]:
         """Estimate daily home consumption (kWh) from telemetry history.
 
-        Uses hourly averages from ``_telemetry_history`` when multiple hours
-        are available. Falls back to a conservative estimate when history is
-        sparse. Returns ``(today_kwh, tomorrow_kwh, confidence)``.
+        Uses per-hour medians from ``_telemetry_history`` so short spikes
+        don't dominate, and fills missing hours with the median of the known
+        hours.  Samples flagged ``grid_charging`` are ignored.  Falls back to
+        a conservative estimate when history is sparse.
+        Returns ``(today_kwh, tomorrow_kwh, confidence)``.
         """
 
         valid = [
             s
             for s in self._telemetry_history
-            if s.home_consumption_kw is not None and s.updated_at is not None
+            if s.home_consumption_kw is not None
+            and s.updated_at is not None
+            and not s.grid_charging
         ]
         if not valid:
             return None, None, None
@@ -493,17 +593,20 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
             hourly[h].append(snap.home_consumption_kw)  # type: ignore[arg-type]
 
         available_hours = len(hourly)
-        overall_mean = sum(s.home_consumption_kw for s in valid) / len(valid)  # type: ignore[misc]
 
         if available_hours < 2:
             # Sparse: conservative estimate capped at 50 % confidence
-            daily_kwh = round(overall_mean * 24 * 0.9, 3)
+            overall = statistics.median(
+                s.home_consumption_kw for s in valid  # type: ignore[type-var]
+            )
+            daily_kwh = round(overall * 24 * 0.9, 3)
             confidence = round(available_hours / 24 * 0.5, 2)
             return daily_kwh, daily_kwh, confidence
 
-        hourly_means = {h: sum(v) / len(v) for h, v in hourly.items()}
+        hourly_values = {h: statistics.median(v) for h, v in hourly.items()}
+        fill = statistics.median(hourly_values.values())
         daily_kwh = round(
-            sum(hourly_means.get(h, overall_mean) for h in range(24)), 3
+            sum(hourly_values.get(h, fill) for h in range(24)), 3
         )
         confidence = round(available_hours / 24, 2)
         return daily_kwh, daily_kwh, confidence

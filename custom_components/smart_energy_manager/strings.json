@@ -66,6 +66,7 @@
       "should_charge": {"name": "Should Charge"},
       "bad_weather": {"name": "Bad Weather"},
       "energy_deficit": {"name": "Energy Deficit"},
+      "force_charge_active": {"name": "Manual Charge Active"},
       "plan_slot_1_charge": {"name": "Plan Slot 1 Charge"},
       "plan_slot_2_charge": {"name": "Plan Slot 2 Charge"},
       "plan_slot_3_charge": {"name": "Plan Slot 3 Charge"},
@@ -85,7 +86,9 @@
     },
     "button": {
       "start_balance": {"name": "Start Battery Balancing"},
-      "cancel_balance": {"name": "Cancel Battery Balancing"}
+      "cancel_balance": {"name": "Cancel Battery Balancing"},
+      "force_charge": {"name": "Charge Battery Now"},
+      "stop_force_charge": {"name": "Stop Battery Charging"}
     }
   }
 }

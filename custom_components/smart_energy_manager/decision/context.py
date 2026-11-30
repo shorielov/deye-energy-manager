@@ -37,3 +37,4 @@ class DecisionContext:
     balance_requested: bool = False
     balance_imbalance: float | None = None
     balance_last_run: object | None = None  # datetime | None
+    force_charge: bool = False

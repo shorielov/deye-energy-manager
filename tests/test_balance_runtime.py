@@ -56,6 +56,9 @@ async def test_balancing_mode_plan_strategy(
             "balance_trigger_threshold": 0.05,
         },
     )
+    await hass.async_block_till_done()
+    # Options updates reload the entry, which replaces the coordinator
+    coordinator = hass.data[DOMAIN][setup_integration.entry_id]
 
     await coordinator.async_refresh()
     await hass.async_block_till_done()
@@ -72,7 +75,6 @@ async def test_stop_condition_clears_requested_flag(
     coordinator: SmartEnergyCoordinator = hass.data[DOMAIN][setup_integration.entry_id]
 
     # Arm manually and set mode
-    coordinator._balance_requested = True
     hass.config_entries.async_update_entry(
         coordinator.config_entry,
         options={
@@ -83,6 +85,10 @@ async def test_stop_condition_clears_requested_flag(
             "balance_stop_threshold": 0.02,
         },
     )
+    await hass.async_block_till_done()
+    # Options updates reload the entry, which replaces the coordinator
+    coordinator = hass.data[DOMAIN][setup_integration.entry_id]
+    coordinator._balance_requested = True
     # Imbalance below stop threshold
     hass.states.async_set("sensor.battery_imbalance", "0.01")
 
@@ -103,3 +109,53 @@ async def test_balance_state_exposed_on_energy_state(
     assert hasattr(state, "balance_requested")
     assert hasattr(state, "balance_imbalance")
     assert hasattr(state, "balance_last_run")
+
+
+async def test_force_charge_plan_and_restore(
+    hass: HomeAssistant, setup_integration
+) -> None:
+    """Manual charge should grid-charge to 100%, be applied without auto-apply, then restore."""
+    coordinator: SmartEnergyCoordinator = hass.data[DOMAIN][setup_integration.entry_id]
+    get_value = coordinator._get_value
+    coordinator._get_value = lambda key: (
+        False if key == "auto_apply_recommendations" else get_value(key)
+    )
+    coordinator._adapter_configured = lambda: True
+    coordinator._apply_plan = AsyncMock(return_value=True)
+
+    await coordinator.start_force_charge()
+    await hass.async_block_till_done()
+
+    plan = coordinator.data.plan
+    assert plan.strategy == "force_charge"
+    assert all(s.charge_from_grid and s.target_soc == 100 for s in plan.slots)
+    assert coordinator.data.force_charge_active is True
+    assert coordinator.data.telemetry.grid_charging is True
+    coordinator._apply_plan.assert_awaited()
+
+    coordinator._apply_plan.reset_mock()
+    await coordinator.stop_force_charge()
+    await hass.async_block_till_done()
+
+    assert coordinator.data.force_charge_active is False
+    assert coordinator.data.plan.strategy != "force_charge"
+    coordinator._apply_plan.assert_awaited_once()
+    assert coordinator._force_charge_restore_pending is False
+
+
+async def test_force_charge_ends_at_full_soc(
+    hass: HomeAssistant, setup_integration
+) -> None:
+    """Manual charge should end automatically once SoC reaches 100%."""
+    coordinator: SmartEnergyCoordinator = hass.data[DOMAIN][setup_integration.entry_id]
+
+    await coordinator.start_force_charge()
+    await hass.async_block_till_done()
+    assert coordinator.data.force_charge_active is True
+
+    hass.states.async_set("sensor.battery_soc", "100")
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.data.force_charge_active is False
+    assert coordinator._force_charge_until is None

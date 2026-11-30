@@ -79,6 +79,7 @@ class TelemetrySnapshot:
     home_consumption_kw: float | None = None
     today_load_consumption_kwh: float | None = None
     smart_load_today_kwh: float | None = None
+    grid_charging: bool = False
     updated_at: datetime | None = None
 
 
@@ -133,3 +134,5 @@ class EnergyState:
     balance_requested: bool = False
     balance_imbalance: float | None = None
     balance_last_run: object | None = None  # datetime, typed as object for purity
+    force_charge_active: bool = False
+    force_charge_until: datetime | None = None

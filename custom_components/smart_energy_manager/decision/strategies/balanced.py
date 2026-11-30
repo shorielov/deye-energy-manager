@@ -7,23 +7,24 @@ from datetime import datetime, time
 from ..base import Strategy
 from ..context import DecisionContext
 from ..plan import collapse_to_six, estimate_savings_uah
-from ..signals import expected_deficit_kwh, headroom_battery_kwh, risk_adjusted_pv_kwh, weather_risk
+from ..signals import expected_deficit_kwh, risk_adjusted_pv_kwh, weather_risk
 from ...const import DEFAULT_BAD_WEATHER_THRESHOLD, RecommendationCode, TariffType
 from ...models import Plan, PlanSlot
 
 
 class BalancedStrategy(Strategy):
-    """Charge from grid only when dual-tariff savings justify it.
+    """Cost-aware plan built around the dual-tariff night window.
 
-    Slot layout for dual tariff + sufficient deficit:
+    Dual tariff (Deye TOU semantics: slot SoC is both the grid-charge target
+    and the discharge floor):
 
-    00:00 (or night_start when window doesn't span midnight)
-          → depending on cheap-window position, either charge or idle
-    night_end → idle / let PV do its work
-    sunrise+1h → continue PV window
-    12:00 → peak PV / hold charge
-    sunset-1h → discharge through evening peak
-    night_start → start charging again (if wrap-around window)
+    night_start → charge from grid. Target is 100 % when tomorrow's
+                  risk-adjusted deficit is large, otherwise ``target_soc``
+                  so the battery is held as an outage reserve at the cheap
+                  rate instead of being drained overnight.
+    night_end   → grid off, floor ``target_soc``: battery covers the morning
+                  at the expensive rate, PV refills it during the day.
+    sunset-1h   → floor ``min_soc``: discharge through the evening peak.
 
     For flat tariff, a single no-charge template is used.
     """
@@ -39,7 +40,6 @@ class BalancedStrategy(Strategy):
         sunset_minus1 = time(max(sunset.hour - 1, 0), sunset.minute)
 
         raw_deficit = expected_deficit_kwh(ctx.forecast)
-        headroom = headroom_battery_kwh(ctx.telemetry, ctx.battery, ctx.target_soc)
         risk = weather_risk(ctx.forecast)
         adj_pv = risk_adjusted_pv_kwh(ctx.forecast)
 
@@ -50,29 +50,22 @@ class BalancedStrategy(Strategy):
             if pv_for_deficit is not None:
                 adj_deficit = round(ctx.forecast.consumption_tomorrow_kwh - pv_for_deficit, 3)
 
-        # Lower grid-charge threshold when weather risk is high
+        # Lower full-charge threshold when weather risk is high
         grid_charge_threshold = 1.0 if risk > DEFAULT_BAD_WEATHER_THRESHOLD else 2.0
 
-        use_grid = (
+        dual = (
             ctx.tariff.tariff_type == TariffType.DUAL
             and ctx.tariff.night_start is not None
             and ctx.tariff.night_end is not None
-            and adj_deficit is not None
-            and adj_deficit > grid_charge_threshold
-            and headroom > 2.0
         )
 
         notes: list[str] = []
 
-        if not use_grid:
+        if not dual:
             if ctx.tariff.tariff_type == TariffType.FLAT:
                 notes.append("Flat tariff: no grid charging scheduled")
-            elif adj_deficit is None:
-                notes.append("Forecast data missing; defaulting to PV-only mode")
-            elif adj_deficit <= grid_charge_threshold:
-                notes.append(f"Deficit {adj_deficit:.1f} kWh too small; skipping grid charge")
             else:
-                notes.append(f"Battery headroom {headroom:.1f} kWh too low; skipping grid charge")
+                notes.append("Dual tariff window not configured; defaulting to PV-only mode")
 
             slots: list[PlanSlot] = [
                 PlanSlot(time(0, 0), ctx.target_soc, False, None, RecommendationCode.PV_PRIORITY),
@@ -81,36 +74,49 @@ class BalancedStrategy(Strategy):
                 PlanSlot(sunset_minus1, ctx.min_soc, False, None, RecommendationCode.HIGH_CONSUMPTION),
             ]
         else:
-            night_start = ctx.tariff.night_start  # type: ignore[assignment]
-            night_end = ctx.tariff.night_end  # type: ignore[assignment]
-            notes.append(
-                f"Charging from grid during cheap window {night_start.strftime('%H:%M')}–{night_end.strftime('%H:%M')}"
-            )
+            night_start: time = ctx.tariff.night_start  # type: ignore[assignment]
+            night_end: time = ctx.tariff.night_end  # type: ignore[assignment]
+            window = f"{night_start.strftime('%H:%M')}–{night_end.strftime('%H:%M')}"
 
-            # Determine state at 00:00: are we inside the cheap window?
-            midnight_is_cheap = night_start > night_end  # e.g. 23:00–07:00
+            full_charge = adj_deficit is not None and adj_deficit > grid_charge_threshold
+            if full_charge:
+                night_target = 100
+                notes.append(
+                    f"Deficit {adj_deficit:.1f} kWh expected tomorrow; charging to 100% during cheap window {window}"
+                )
+            else:
+                night_target = ctx.target_soc
+                if adj_deficit is None:
+                    notes.append(
+                        f"Forecast data missing; holding reserve {night_target}% from grid during cheap window {window}"
+                    )
+                else:
+                    notes.append(
+                        f"Deficit {adj_deficit:.1f} kWh too small for full charge; "
+                        f"holding reserve {night_target}% from grid during cheap window {window}"
+                    )
+
+            def _in_cheap(t: time) -> bool:
+                if night_start > night_end:  # wraps midnight, e.g. 23:00–07:00
+                    return t >= night_start or t < night_end
+                return night_start <= t < night_end
+
+            def _slot(t: time, cheap: bool, day_floor: int, day_reason: RecommendationCode) -> PlanSlot:
+                if cheap:
+                    return PlanSlot(t, night_target, True, None, RecommendationCode.CHEAP_TARIFF)
+                return PlanSlot(t, day_floor, False, None, day_reason)
 
             slots = [
-                PlanSlot(
-                    time(0, 0),
-                    100 if midnight_is_cheap else ctx.target_soc,
-                    midnight_is_cheap,
-                    None,
-                    RecommendationCode.CHEAP_TARIFF if midnight_is_cheap else RecommendationCode.PV_PRIORITY,
-                ),
+                PlanSlot(night_start, night_target, True, None, RecommendationCode.CHEAP_TARIFF),
                 PlanSlot(night_end, ctx.target_soc, False, None, RecommendationCode.PV_PRIORITY),
-                PlanSlot(sunrise_plus1, ctx.target_soc, False, None, RecommendationCode.PV_PRIORITY),
-                PlanSlot(time(12, 0), ctx.target_soc, False, None, RecommendationCode.PV_PRIORITY),
-                PlanSlot(sunset_minus1, ctx.min_soc, False, None, RecommendationCode.HIGH_CONSUMPTION),
             ]
+            for t in (time(0, 0), sunrise_plus1, time(12, 0)):
+                slots.append(_slot(t, _in_cheap(t), ctx.target_soc, RecommendationCode.PV_PRIORITY))
+            slots.append(
+                _slot(sunset_minus1, _in_cheap(sunset_minus1), ctx.min_soc, RecommendationCode.HIGH_CONSUMPTION)
+            )
 
-            if not midnight_is_cheap:
-                # Cheap window starts mid-day or evening (unusual but supported)
-                slots.append(
-                    PlanSlot(night_start, 100, True, None, RecommendationCode.CHEAP_TARIFF)
-                )
-
-        # Sort and deduplicate on start_time
+        # Sort and deduplicate on start_time (explicit boundaries win over template times)
         slots.sort(key=lambda s: s.start_time.hour * 60 + s.start_time.minute)
         seen: set[time] = set()
         unique: list[PlanSlot] = []

@@ -82,3 +82,14 @@ class TestBackupDualTariff:
         # Slot at 23:00 should be charge=True
         night_slots = [s for s in plan.slots if s.start_time >= time(23, 0) or s.start_time < time(7, 0)]
         assert any(s.charge_from_grid for s in night_slots)
+
+    def test_whole_cheap_window_charges(self):
+        plan = strategy.evaluate(_ctx(tariff_type=TariffType.DUAL))
+        night = [s for s in plan.slots if s.start_time >= time(23, 0) or s.start_time < time(7, 0)]
+        assert night and all(s.charge_from_grid and s.target_soc == 100 for s in night)
+        assert any(s.start_time == time(23, 0) for s in plan.slots)
+
+    def test_day_slots_hold_without_grid(self):
+        plan = strategy.evaluate(_ctx(tariff_type=TariffType.DUAL))
+        day = [s for s in plan.slots if time(7, 0) <= s.start_time < time(23, 0)]
+        assert day and all(not s.charge_from_grid and s.target_soc == 90 for s in day)
