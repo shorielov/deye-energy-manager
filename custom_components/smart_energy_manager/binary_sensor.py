@@ -5,7 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from homeassistant.components.binary_sensor import BinarySensorEntity, BinarySensorEntityDescription
+from homeassistant.components.binary_sensor import (
+    BinarySensorDeviceClass,
+    BinarySensorEntity,
+    BinarySensorEntityDescription,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -43,6 +47,12 @@ BINARY_SENSORS: tuple[SmartEnergyBinarySensorDescription, ...] = (
         key="force_charge_active",
         name="Manual Charge Active",
         value_fn=lambda state: state.force_charge_active,
+    ),
+    SmartEnergyBinarySensorDescription(
+        key="grid_outage",
+        name="Grid Outage",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        value_fn=lambda state: state.grid_available is False,
     ),
 )
 

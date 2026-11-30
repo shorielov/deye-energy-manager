@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import time
 
 from ..const import EnergyMode
-from ..models import BalanceConfig, BatteryConfig, ForecastSnapshot, TariffConfig, TelemetrySnapshot
+from ..models import (
+    BalanceConfig,
+    BatteryConfig,
+    ForecastSnapshot,
+    OutageWindow,
+    TariffConfig,
+    TelemetrySnapshot,
+)
 
 
 @dataclass(slots=True)
@@ -38,3 +45,6 @@ class DecisionContext:
     balance_imbalance: float | None = None
     balance_last_run: object | None = None  # datetime | None
     force_charge: bool = False
+    outages: list[OutageWindow] = field(default_factory=list)
+    outage_reserve_soc: int = 0
+    grid_available: bool | None = None

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .context import DecisionContext
+from .outage import apply_outage_overlay
 from .strategies.balanced import BalancedStrategy
 from .strategies.backup import BackupStrategy
 from .strategies.balancing import BalancingStrategy
@@ -24,6 +25,7 @@ def decide(ctx: DecisionContext) -> Plan:
 
     Unknown modes (``winter``, ``autonomous``) fall back to ``balanced``
     with a note appended.  A manual force-charge request overrides any mode.
+    Scheduled outages and the outage reserve are overlaid on every strategy.
     """
     if ctx.force_charge:
         return ForceChargeStrategy().evaluate(ctx)
@@ -36,4 +38,4 @@ def decide(ctx: DecisionContext) -> Plan:
             f"Mode '{ctx.mode}' not yet implemented; using balanced strategy as fallback"
         )
 
-    return plan
+    return apply_outage_overlay(plan, ctx)

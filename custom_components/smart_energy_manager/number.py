@@ -10,8 +10,10 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
     CONF_MIN_SOC_OVERRIDE,
+    CONF_OUTAGE_RESERVE_SOC,
     CONF_TARGET_SOC_OVERRIDE,
     DEFAULT_MIN_SOC,
+    DEFAULT_OUTAGE_RESERVE_SOC,
     DEFAULT_TARGET_SOC,
     DOMAIN,
 )
@@ -41,6 +43,13 @@ async def async_setup_entry(
                 "Minimum SOC Override",
                 CONF_MIN_SOC_OVERRIDE,
                 DEFAULT_MIN_SOC,
+            ),
+            SmartEnergyOverrideNumber(
+                coordinator,
+                "outage_reserve_soc",
+                "Outage Reserve SOC",
+                CONF_OUTAGE_RESERVE_SOC,
+                DEFAULT_OUTAGE_RESERVE_SOC,
             ),
         ]
     )

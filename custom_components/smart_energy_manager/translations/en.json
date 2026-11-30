@@ -33,6 +33,8 @@
           "inverter_adapter": "Inverter adapter",
           "sunsynk_entity_prefix": "Sunsynk entity prefix (optional)",
           "solarman_device_name": "Solarman device name (default: inverter)",
+          "outage_calendar_entity": "Outage schedule calendar (any calendar entity, optional)",
+          "grid_status_entity": "Grid status entity (binary sensor on = grid present, or grid voltage sensor; optional)",
           "scan_interval_seconds": "Refresh interval (seconds)"
         }
       }
@@ -72,6 +74,8 @@
           "inverter_adapter": "Inverter adapter",
           "sunsynk_entity_prefix": "Sunsynk entity prefix (optional)",
           "solarman_device_name": "Solarman device name (default: inverter)",
+          "outage_calendar_entity": "Outage schedule calendar (any calendar entity, optional)",
+          "grid_status_entity": "Grid status entity (binary sensor on = grid present, or grid voltage sensor; optional)",
           "scan_interval_seconds": "Refresh interval (seconds)"
         }
       }
@@ -122,6 +126,7 @@
       "plan_slot_5_start": {"name": "Plan Slot 5 Start"},
       "plan_slot_5_target_soc": {"name": "Plan Slot 5 Target SOC"},
       "balancing_status": {"name": "Balancing Status"},
+      "next_outage": {"name": "Next Outage"},
       "plan_slot_6_start": {"name": "Plan Slot 6 Start"},
       "plan_slot_6_target_soc": {"name": "Plan Slot 6 Target SOC"}
     },
@@ -130,6 +135,7 @@
       "bad_weather": {"name": "Bad Weather"},
       "energy_deficit": {"name": "Energy Deficit"},
       "force_charge_active": {"name": "Manual Charge Active"},
+      "grid_outage": {"name": "Grid Outage"},
       "plan_slot_1_charge": {"name": "Plan Slot 1 Charge"},
       "plan_slot_2_charge": {"name": "Plan Slot 2 Charge"},
       "plan_slot_3_charge": {"name": "Plan Slot 3 Charge"},
@@ -145,7 +151,8 @@
     },
     "number": {
       "target_soc": {"name": "Target SOC Override"},
-      "min_soc": {"name": "Minimum SOC Override"}
+      "min_soc": {"name": "Minimum SOC Override"},
+      "outage_reserve_soc": {"name": "Outage Reserve SOC"}
     },
     "button": {
       "start_balance": {"name": "Start Battery Balancing"},

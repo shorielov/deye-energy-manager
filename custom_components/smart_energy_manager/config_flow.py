@@ -22,6 +22,8 @@ from .const import (
     CONF_FORECAST_REMAINING_ENTITY,
     CONF_FORECAST_TODAY_ENTITY,
     CONF_FORECAST_TOMORROW_ENTITY,
+    CONF_GRID_STATUS_ENTITY,
+    CONF_OUTAGE_CALENDAR_ENTITY,
     CONF_PV_PEAK_KW,
     CONF_GRID_EXPORT_ENTITY,
     CONF_GRID_IMPORT_ENTITY,
@@ -167,6 +169,14 @@ def _build_schema(user_input: Mapping[str, Any] | None = None) -> vol.Schema:
                 CONF_SOLARMAN_DEVICE_NAME,
                 description={"suggested_value": user_input.get(CONF_SOLARMAN_DEVICE_NAME, "inverter")},
             ): selector({"text": {}}),
+            vol.Optional(
+                CONF_OUTAGE_CALENDAR_ENTITY,
+                description={"suggested_value": user_input.get(CONF_OUTAGE_CALENDAR_ENTITY)},
+            ): selector({"entity": {"domain": "calendar"}}),
+            vol.Optional(
+                CONF_GRID_STATUS_ENTITY,
+                description={"suggested_value": user_input.get(CONF_GRID_STATUS_ENTITY)},
+            ): selector({"entity": {"domain": ["binary_sensor", "sensor"]}}),
             vol.Required(
                 CONF_SCAN_INTERVAL_SECONDS,
                 default=user_input.get(CONF_SCAN_INTERVAL_SECONDS, DEFAULT_SCAN_INTERVAL_SECONDS),
@@ -194,6 +204,8 @@ class SmartEnergyConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data.setdefault(CONF_PV_PEAK_KW, None)
             data.setdefault(CONF_TODAY_LOAD_CONSUMPTION_ENTITY, None)
             data.setdefault(CONF_SMART_LOAD_TODAY_ENTITY, None)
+            data.setdefault(CONF_OUTAGE_CALENDAR_ENTITY, None)
+            data.setdefault(CONF_GRID_STATUS_ENTITY, None)
             return self.async_create_entry(title="Smart Energy Manager", data=data)
 
         return self.async_show_form(step_id="user", data_schema=_build_schema())

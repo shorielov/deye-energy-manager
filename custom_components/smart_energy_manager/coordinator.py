@@ -36,6 +36,9 @@ from .const import (
     CONF_FORECAST_REMAINING_ENTITY,
     CONF_FORECAST_TODAY_ENTITY,
     CONF_FORECAST_TOMORROW_ENTITY,
+    CONF_GRID_STATUS_ENTITY,
+    CONF_OUTAGE_CALENDAR_ENTITY,
+    CONF_OUTAGE_RESERVE_SOC,
     CONF_PV_PEAK_KW,
     CONF_GRID_EXPORT_ENTITY,
     CONF_GRID_IMPORT_ENTITY,
@@ -66,6 +69,7 @@ from .const import (
     DEFAULT_BALANCE_VOLTAGE_V,
     DEFAULT_BATTERY_TEMPERATURE_C,
     DEFAULT_MIN_SOC,
+    DEFAULT_OUTAGE_RESERVE_SOC,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL_SECONDS,
     DEFAULT_TARGET_SOC,
@@ -73,15 +77,28 @@ from .const import (
     EnergyMode,
     FORCE_CHARGE_MAX_RUNTIME_H,
     FORCE_CHARGE_TARGET_SOC,
+    GRID_VOLTAGE_MIN_V,
     InverterAdapterType,
+    OUTAGE_HORIZON_H,
     TariffType,
 )
 from .consumption_forecast import ConsumptionForecaster
 from .pv_baseline import PvBaselineForecaster
 from .decision import decide
 from .decision.context import DecisionContext, SunTimes
+from .decision.outage import outage_required_soc, upcoming_outages
 from .decision.signals import weather_risk
-from .models import BalanceConfig, BatteryConfig, EnergyState, ForecastSnapshot, Plan, Recommendation, TariffConfig, TelemetrySnapshot
+from .models import (
+    BalanceConfig,
+    BatteryConfig,
+    EnergyState,
+    ForecastSnapshot,
+    OutageWindow,
+    Plan,
+    Recommendation,
+    TariffConfig,
+    TelemetrySnapshot,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -316,13 +333,17 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
             self._balance_requested = True
 
         sun_times = self._get_sun_times()
+        now_local = dt_util.now()
+        outages = await self._async_fetch_outages(now_local)
+        grid_available = self._grid_available()
+        outage_reserve = self._safe_int(self._get_value(CONF_OUTAGE_RESERVE_SOC)) or DEFAULT_OUTAGE_RESERVE_SOC
         ctx = DecisionContext(
             telemetry=telemetry,
             forecast=forecast,
             tariff=tariff,
             battery=battery,
             mode=mode,
-            now=dt_util.now(),
+            now=now_local,
             min_soc=min_soc,
             target_soc=target_soc,
             sun=sun_times,
@@ -331,6 +352,9 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
             balance_imbalance=balance_imbalance,
             balance_last_run=self._balance_last_run,
             force_charge=force_charge_active,
+            outages=outages,
+            outage_reserve_soc=outage_reserve,
+            grid_available=grid_available,
         )
         try:
             plan = decide(ctx)
@@ -338,6 +362,7 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
             _LOGGER.exception("Strategy evaluation failed; aborting update")
             raise UpdateFailed("Strategy evaluation failed")
         recommendation = self._recommendation_from_plan(plan, ctx)
+        upcoming = upcoming_outages(ctx)
 
         state = EnergyState(
             telemetry=telemetry,
@@ -352,6 +377,9 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
             balance_last_run=self._balance_last_run,
             force_charge_active=force_charge_active,
             force_charge_until=self._force_charge_until,
+            outages=upcoming,
+            next_outage_required_soc=outage_required_soc(ctx, upcoming[0]) if upcoming else None,
+            grid_available=grid_available,
         )
 
         # Clear balance_requested once imbalance drops below stop threshold
@@ -370,7 +398,10 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
 
         # A manual charge (and restoring the normal plan after it) is written
         # whenever an adapter is configured, even with auto-apply disabled.
-        if self._adapter_configured() and (
+        # While the grid is down nothing is written; pending writes resume after.
+        if grid_available is False:
+            _LOGGER.debug("Grid is down; not writing plan to inverter")
+        elif self._adapter_configured() and (
             self._get_value(CONF_AUTO_APPLY_RECOMMENDATIONS)
             or force_charge_active
             or self._force_charge_restore_pending
@@ -517,6 +548,71 @@ class SmartEnergyCoordinator(DataUpdateCoordinator[EnergyState]):
             )
         except Exception:  # noqa: BLE001
             _LOGGER.debug("Sun times unavailable; strategies will use defaults")
+            return None
+
+    async def _async_fetch_outages(self, now: datetime) -> list[OutageWindow]:
+        """Read outage events for the planning horizon from any calendar entity."""
+        entity_id = self._get_value(CONF_OUTAGE_CALENDAR_ENTITY)
+        if not entity_id:
+            return []
+        try:
+            response = await self.hass.services.async_call(
+                "calendar",
+                "get_events",
+                {
+                    "entity_id": entity_id,
+                    "start_date_time": now - timedelta(hours=OUTAGE_HORIZON_H),
+                    "end_date_time": now + timedelta(hours=OUTAGE_HORIZON_H),
+                },
+                blocking=True,
+                return_response=True,
+            )
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("Unable to read outage calendar %s", entity_id, exc_info=True)
+            return []
+
+        events = ((response or {}).get(entity_id) or {}).get("events") or []
+        outages: list[OutageWindow] = []
+        for event in events:
+            start = self._parse_event_time(event.get("start"))
+            end = self._parse_event_time(event.get("end"))
+            # All-day events carry no time of day and are not outage windows.
+            if start is None or end is None or end <= start:
+                continue
+            outages.append(OutageWindow(start=start, end=end, summary=event.get("summary")))
+        return sorted(outages, key=lambda o: o.start)
+
+    @staticmethod
+    def _parse_event_time(value: Any) -> datetime | None:
+        if isinstance(value, datetime):
+            parsed: datetime | None = value
+        elif isinstance(value, str) and "T" in value:
+            parsed = dt_util.parse_datetime(value)
+        else:
+            return None
+        if parsed is None:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
+        return dt_util.as_local(parsed)
+
+    def _grid_available(self) -> bool | None:
+        """Return grid presence from a binary sensor (on = grid) or a voltage sensor."""
+        entity_id = self._get_value(CONF_GRID_STATUS_ENTITY)
+        if not entity_id:
+            return None
+        state = self.hass.states.get(entity_id)
+        if state is None or state.state in {"unknown", "unavailable"}:
+            return None
+        value = str(state.state).strip().lower()
+        if value in {"on", "true", "connected", "on-grid", "on_grid", "grid"}:
+            return True
+        if value in {"off", "false", "disconnected", "off-grid", "off_grid"}:
+            return False
+        try:
+            return float(value) >= GRID_VOLTAGE_MIN_V
+        except ValueError:
+            _LOGGER.debug("Unrecognised grid status %s=%s", entity_id, state.state)
             return None
 
     @staticmethod

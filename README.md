@@ -53,6 +53,7 @@ Battery SoC, battery power, PV power, PV generation today, grid import/export, h
 | `switch.smart_energy_manager_auto_apply_recommendations` | switch | Auto-write plan to inverter |
 | `number.smart_energy_manager_min_soc_override` | number | Override minimum SoC (%) |
 | `number.smart_energy_manager_target_soc_override` | number | Override target SoC (%) |
+| `number.smart_energy_manager_outage_reserve_soc` | number | Battery reserve for unscheduled outages (%, 0 = off) |
 
 #### Inverter adapters
 - **None** (default) — plan is published as HA entities only; writes are logged
@@ -82,6 +83,31 @@ Full setup and options flow with HA-native selectors:
 | `smart_energy_manager.recompute` | Force an immediate plan recompute |
 | `smart_energy_manager.clear_history` | Clear power-history and forecast cache |
 | `smart_energy_manager.set_mode` | Change energy mode via service call |
+
+#### Grid outages
+Works with **any** `calendar` entity that lists outages as timed events, e.g.
+[ukraine-energy-monitor](https://github.com/fastiuk/ukraine-energy-monitor),
+[ha-svitlo-yeah](https://github.com/milkmann/ha-svitlo-yeah) or yasno_outages.
+Select it as **Outage schedule calendar** in the options. All timed events are
+treated as outages (including "possible" ones); all-day events are ignored.
+
+On top of whichever strategy is active, for each outage in the next 24 h:
+1. **2 h before** — charge from grid to the SoC needed for the outage:
+   `max(min SoC, reserve) + average load × duration × 1.15 / capacity` (PV is not counted).
+2. **During** — floor drops to `max(min SoC, reserve)` so the battery can be used.
+3. **After** — the strategy's own slot resumes.
+
+Back-to-back outages recharge in between. Outage slots take priority over the strategy's
+slots within the 6-slot TOU limit; outages that don't fit are planned on a later update.
+
+**Unscheduled (emergency) outages** can't be predicted. Set **Outage Reserve SOC** to keep a
+minimum charge at all times (raise it via an automation when the outage risk is high).
+
+**Grid status entity** (optional): a binary sensor (`on` = grid present) or a grid
+voltage sensor (< 100 V = down). While the grid is down nothing is written to the inverter;
+pending writes resume once it returns. Exposed as `binary_sensor.smart_energy_manager_grid_outage`
+and `sensor.smart_energy_manager_next_outage` (start time; end, duration, required SoC and the
+outage list in attributes).
 
 ---
 
@@ -143,6 +169,8 @@ All configuration is done through the UI. You will need:
 | Today load counter | `sensor.deye_day_load_energy` |
 | Smart load counter | `sensor.deye_day_battery_charge` |
 | PV forecast today / tomorrow | `sensor.solcast_pv_forecast_today` |
+| Outage schedule calendar (optional) | `calendar.outage_schedule` |
+| Grid status (optional) | `binary_sensor.deye_grid_connected` / `sensor.deye_grid_voltage` |
 
 ### Sunsynk adapter entity prefix
 
@@ -447,6 +475,7 @@ decision/
   context.py            ← pure input container (no hass, no I/O)
   signals.py            ← derived metrics (deficit, headroom, weather risk …)
   plan.py               ← plan manipulation helpers (snap, collapse, savings)
+  outage.py             ← outage pre-charge / reserve overlay applied to every strategy
   strategies/
     balanced.py         ← cost-aware default
     eco.py              ← PV-only, weather-aware SoC boost

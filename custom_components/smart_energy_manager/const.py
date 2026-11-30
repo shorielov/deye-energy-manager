@@ -92,6 +92,21 @@ DEFAULT_BALANCE_VOLTAGE_V = 51.2
 FORCE_CHARGE_TARGET_SOC = 100
 FORCE_CHARGE_MAX_RUNTIME_H = 6
 
+CONF_OUTAGE_CALENDAR_ENTITY = "outage_calendar_entity"
+CONF_GRID_STATUS_ENTITY = "grid_status_entity"
+CONF_OUTAGE_RESERVE_SOC = "outage_reserve_soc"
+
+DEFAULT_OUTAGE_RESERVE_SOC = 0
+OUTAGE_HORIZON_H = 24
+OUTAGE_PRECHARGE_H = 2
+# Outages separated by less than this are treated as one window.
+OUTAGE_MERGE_GAP_MIN = 30
+# Margin for inverter losses and above-average load during the outage.
+OUTAGE_ENERGY_MARGIN = 1.15
+DEFAULT_OUTAGE_LOAD_KW = 0.5
+# A grid voltage sensor below this value means the grid is down.
+GRID_VOLTAGE_MIN_V = 100.0
+
 
 class EnergyMode(StrEnum):
     """Supported strategy modes."""
@@ -147,3 +162,5 @@ class RecommendationCode(StrEnum):
     BALANCING_IDLE = "balancing_idle"
     BALANCING_COOLDOWN = "balancing_cooldown"
     FORCE_CHARGE = "force_charge"
+    OUTAGE_PRECHARGE = "outage_precharge"
+    OUTAGE_EXPECTED = "outage_expected"

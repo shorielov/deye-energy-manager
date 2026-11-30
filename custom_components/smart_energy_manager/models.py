@@ -30,6 +30,15 @@ class Plan:
     expected_balance_kwh: float | None = None
     notes: list[str] = field(default_factory=list)
 
+@dataclass(slots=True, frozen=True)
+class OutageWindow:
+    """A scheduled grid outage taken from the outage calendar."""
+
+    start: datetime
+    end: datetime
+    summary: str | None = None
+
+
 @dataclass(slots=True)
 class TariffConfig:
     """Resolved tariff configuration."""
@@ -136,3 +145,6 @@ class EnergyState:
     balance_last_run: object | None = None  # datetime, typed as object for purity
     force_charge_active: bool = False
     force_charge_until: datetime | None = None
+    outages: list[OutageWindow] = field(default_factory=list)
+    next_outage_required_soc: int | None = None
+    grid_available: bool | None = None

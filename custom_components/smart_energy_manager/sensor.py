@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Callable
 
-from homeassistant.components.sensor import SensorEntity, SensorEntityDescription, SensorStateClass
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorEntityDescription,
+    SensorStateClass,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, UnitOfEnergy
 from homeassistant.core import HomeAssistant
@@ -35,7 +41,7 @@ from .models import EnergyState
 class SmartEnergySensorDescription(SensorEntityDescription):
     """Description for Smart Energy sensors."""
 
-    value_fn: Callable[[EnergyState], float | int | str | None]
+    value_fn: Callable[[EnergyState], float | int | str | datetime | None]
     extra_attrs_fn: Callable[[EnergyState], dict[str, object]] | None = None
 
 
@@ -87,6 +93,13 @@ SENSORS: tuple[SmartEnergySensorDescription, ...] = (
             "balance_last_run": state.balance_last_run.isoformat() if state.balance_last_run is not None else None,  # type: ignore[union-attr]
         },
     ),
+    SmartEnergySensorDescription(
+        key="next_outage",
+        name="Next Outage",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda state: state.outages[0].start if state.outages else None,
+        extra_attrs_fn=lambda state: _outage_attrs(state),
+    ),
 )
 
 
@@ -120,7 +133,7 @@ class SmartEnergySensor(SmartEnergyEntity, SensorEntity):
         self._attr_state_class = description.state_class
 
     @property
-    def native_value(self) -> float | int | str | None:
+    def native_value(self) -> float | int | str | datetime | None:
         """Return the entity state."""
 
         return self.entity_description.value_fn(self.coordinator.data)
@@ -170,6 +183,20 @@ def _energy_score(state: EnergyState) -> float | None:
     if dependency is None:
         return None
     return round(100 - dependency, 1)
+
+
+def _outage_attrs(state: EnergyState) -> dict[str, object]:
+    nxt = state.outages[0] if state.outages else None
+    return {
+        "end": nxt.end.isoformat() if nxt else None,
+        "duration_h": round((nxt.end - nxt.start).total_seconds() / 3600, 2) if nxt else None,
+        "required_soc": state.next_outage_required_soc,
+        "grid_available": state.grid_available,
+        "outages": [
+            {"start": o.start.isoformat(), "end": o.end.isoformat(), "summary": o.summary}
+            for o in state.outages
+        ],
+    }
 
 
 _BALANCING_CODE_STATUS: dict[str, str] = {
